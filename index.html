@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AMD INTERNATIONAL — Suivi AO/AMI</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2/dist/tabler-icons.min.css">
+<style>
+  :root {
+    --color-text-primary: #1a1a1a;
+    --color-text-secondary: #6b6b6b;
+    --color-text-info: #185FA5;
+    --color-text-danger: #C0312B;
+    --color-background-primary: #ffffff;
+    --color-background-secondary: #f5f4f1;
+    --color-background-tertiary: #fafaf8;
+    --color-background-info: #E6F1FB;
+    --color-border-secondary: #d8d6d0;
+    --color-border-tertiary: #e6e4de;
+    --color-border-info: #9CC4E8;
+    --color-border-danger: #E8A6A3;
+    --border-radius-md: 6px;
+    --border-radius-lg: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--color-background-tertiary); font-family: var(--font-sans); }
+  #root { max-width: 1100px; margin: 0 auto; }
+  input, select, button {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    padding: 7px 10px;
+    border-radius: var(--border-radius-md);
+    border: 0.5px solid var(--color-border-secondary);
+    background: var(--color-background-primary);
+    color: var(--color-text-primary);
+  }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+  table { font-family: var(--font-sans); }
+  ::placeholder { color: #a8a6a0; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useMemo, useRef, useEffect, useCallback } = React;
+
+// ⚠️ Remplace cette URL par celle de TON déploiement Apps Script (se termine par /exec)
+const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyGH1Zb4ZndUs-hSwSrUoySpRDF7vMT7nIXtKiblExl6HrT1afUYgwhmzO7is7EKINMIA/exec";
+
+async function callScript(action, payload = {}) {
+  const res = await fetch(APPS_SCRIPT_URL, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  const json = await res.json();
+  if (!json.success) throw new Error(json.error || "Erreur inconnue du script");
+  return json.result;
+}
+
+const STATUS_CONFIG = {
+  "En cours": { bg: "#E6F1FB", color: "#0C447C", border: "#378ADD" },
+  "Obtenu":   { bg: "#EAF3DE", color: "#27500A", border: "#639922" },
+  "Perdu":    { bg: "#FCEBEB", color: "#791F1F", border: "#E24B4A" },
+  "Annulé":   { bg: "#F1EFE8", color: "#444441", border: "#888780" },
+};
+const TYPE_CONFIG = {
+  "AO":  { bg: "#EEEDFE", color: "#3C3489", border: "#7F77DD" },
+  "AMI": { bg: "#FAEEDA", color: "#633806", border: "#EF9F27" },
+};
+const ROLES = { admin: "Administrateur", manager: "Responsable", viewer: "Lecteur" };
+const EMPTY_FORM = { type:"AO", client:"", intitule:"", valeur:"", statut:"En cours", dateSubmission:"", chargeAdmin:"", chargeTech:"", fichiers:[] };
+
+const fmt = v => { if (!v) return "—"; const n=parseFloat(v); if(isNaN(n)) return v; return new Intl.NumberFormat("fr-FR",{maximumFractionDigits:0}).format(n)+" FCFA"; };
+const fmtM = v => { if (!v) return "0"; const n=parseFloat(v); if(isNaN(n)) return "0"; if(n>=1e9) return (n/1e9).toFixed(1)+"Md"; if(n>=1e6) return (n/1e6).toFixed(1)+"M"; return (n/1e3).toFixed(0)+"k"; };
+
+const Badge = ({ label, config }) => (
+  <span style={{display:"inline-block",padding:"2px 9px",borderRadius:20,fontSize:11,fontWeight:500,background:config.bg,color:config.color,border:`1px solid ${config.border}`,whiteSpace:"nowrap"}}>{label}</span>
+);
+const Inp = ({ label, ...p }) => (
+  <div style={{display:"flex",flexDirection:"column",gap:4}}>
+    <label style={{fontSize:12,color:"var(--color-text-secondary)",fontWeight:500}}>{label}</label>
+    <input {...p} style={{width:"100%",boxSizing:"border-box"}} />
+  </div>
+);
+const Sel = ({ label, children, ...p }) => (
+  <div style={{display:"flex",flexDirection:"column",gap:4}}>
+    <label style={{fontSize:12,color:"var(--color-text-secondary)",fontWeight:500}}>{label}</label>
+    <select {...p} style={{width:"100%",boxSizing:"border-box"}}>{children}</select>
+  </div>
+);
+
+const BarChart = ({ data, color }) => {
+  const max = Math.max(...data.map(d=>d.val), 1);
+  return (
+    <div style={{display:"flex",alignItems:"flex-end",gap:6,height:80}}>
+      {data.map(d => (
+        <div key={d.label} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+          <span style={{fontSize:9,color:"var(--color-text-secondary)",fontWeight:500}}>{d.val}</span>
+          <div style={{width:"100%",borderRadius:"3px 3px 0 0",background:color,height:`${Math.round((d.val/max)*60)+4}px`,minHeight:4,transition:"height .3s"}}></div>
+          <span style={{fontSize:9,color:"var(--color-text-secondary)",textAlign:"center",lineHeight:1.2}}>{d.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const Donut = ({ segments, size=90 }) => {
+  const total = segments.reduce((s,x)=>s+x.val,0) || 1;
+  let cum = 0;
+  const r=36, cx=45, cy=45, circ=2*Math.PI*r;
+  return (
+    <svg width={size} height={size} viewBox="0 0 90 90">
+      {segments.map((seg,i)=>{
+        const pct = seg.val/total;
+        const rotate = (cum/total)*360-90;
+        cum += seg.val;
+        return <circle key={i} cx={cx} cy={cy} r={r} fill="none" stroke={seg.color} strokeWidth={14}
+          strokeDasharray={`${circ*pct} ${circ*(1-pct)}`}
+          transform={`rotate(${rotate} ${cx} ${cy})`} strokeLinecap="butt" />;
+      })}
+      <text x={45} y={49} textAnchor="middle" fontSize={13} fontWeight={500} fill="var(--color-text-primary)">{total}</text>
+    </svg>
+  );
+};
+
+function App() {
+  const [tab, setTab] = useState("dossiers");
+  const [dossiers, setDossiers] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [editId, setEditId] = useState(null);
+  const [showForm, setShowForm] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filterStatut, setFilterStatut] = useState("Tous");
+  const [filterType, setFilterType] = useState("Tous");
+  const [detailId, setDetailId] = useState(null);
+  const [userForm, setUserForm] = useState({nom:"",email:"",role:"viewer"});
+  const [showUserForm, setShowUserForm] = useState(false);
+  const fileRef = useRef();
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const result = await callScript("getAll");
+      setDossiers(result.dossiers || []);
+      setUsers(result.users || []);
+      if (!currentUserId && result.users && result.users.length > 0) {
+        setCurrentUserId(result.users[0].id);
+      }
+    } catch (err) {
+      setLoadError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [currentUserId]);
+
+  useEffect(() => { loadAll(); }, []);
+
+  useEffect(() => {
+    const interval = setInterval(() => { loadAll(); }, 15000);
+    return () => clearInterval(interval);
+  }, [loadAll]);
+
+  const currentUser = users.find(u => u.id === currentUserId) || { nom: "—", role: "viewer" };
+  const canEdit = currentUser.role !== "viewer";
+
+  const filtered = useMemo(() => dossiers.filter(d => {
+    const q = search.toLowerCase();
+    return (!q || [d.client,d.intitule,d.chargeAdmin,d.chargeTech].some(x=>(x||"").toLowerCase().includes(q)))
+      && (filterStatut==="Tous" || d.statut===filterStatut)
+      && (filterType==="Tous" || d.type===filterType);
+  }), [dossiers, search, filterStatut, filterType]);
+
+  const stats = useMemo(() => {
+    const obtenu = dossiers.filter(d=>d.statut==="Obtenu");
+    const totalVal = obtenu.reduce((s,d)=>s+(parseFloat(d.valeur)||0),0);
+    const soumisVal = dossiers.reduce((s,d)=>s+(parseFloat(d.valeur)||0),0);
+    const txReussite = dossiers.length ? Math.round((obtenu.length/dossiers.length)*100) : 0;
+    return { total:dossiers.length, obtenu:obtenu.length, encours:dossiers.filter(d=>d.statut==="En cours").length, perdu:dossiers.filter(d=>d.statut==="Perdu").length, annule:dossiers.filter(d=>d.statut==="Annulé").length, totalVal, soumisVal, txReussite };
+  }, [dossiers]);
+
+  const exportCSV = () => {
+    const headers = ["Type","Client","Intitulé","Valeur (FCFA)","Statut","Date soumission","Chargé Admin","Chargé Tech"];
+    const rows = dossiers.map(d=>[d.type,d.client,d.intitule,d.valeur,d.statut,d.dateSubmission,d.chargeAdmin,d.chargeTech].map(v=>`"${(v||"").toString().replace(/"/g,'""')}"`).join(","));
+    const csv = [headers.join(","),...rows].join("\n");
+    const blob = new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href=url; a.download="dossiers_ao_ami.csv"; a.click(); URL.revokeObjectURL(url);
+  };
+
+  const handleFiles = e => {
+    const files = Array.from(e.target.files).map(f=>({name:f.name,size:f.size,type:f.type,date:new Date().toLocaleDateString("fr-FR")}));
+    setForm(f=>({...f, fichiers:[...f.fichiers,...files]}));
+  };
+  const removeFichier = idx => setForm(f=>({...f,fichiers:f.fichiers.filter((_,i)=>i!==idx)}));
+
+  const handleSubmit = async () => {
+    if(!form.client||!form.intitule) return;
+    setSaving(true);
+    try {
+      if (editId !== null) {
+        const updated = await callScript("updateDossier", { id: editId, data: form });
+        setDossiers(ds => ds.map(d => d.id === editId ? updated : d));
+        setEditId(null);
+      } else {
+        const created = await callScript("createDossier", { data: form });
+        setDossiers(ds => [...ds, created]);
+      }
+      setForm(EMPTY_FORM); setShowForm(false);
+    } catch (err) {
+      alert("Erreur lors de l'enregistrement : " + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const handleEdit = d => { setForm({...d}); setEditId(d.id); setShowForm(true); setDetailId(null); };
+  const handleDelete = async id => {
+    if (!confirm("Supprimer ce dossier ? Cette action est irréversible.")) return;
+    try {
+      await callScript("deleteDossier", { id });
+      setDossiers(ds => ds.filter(d => d.id !== id));
+      if (detailId === id) setDetailId(null);
+    } catch (err) {
+      alert("Erreur lors de la suppression : " + err.message);
+    }
+  };
+
+  const addUser = async () => {
+    if(!userForm.nom||!userForm.email) return;
+    try {
+      const created = await callScript("createUser", { data: userForm });
+      setUsers(us => [...us, created]);
+      setUserForm({nom:"",email:"",role:"viewer"}); setShowUserForm(false);
+    } catch (err) {
+      alert("Erreur : " + err.message);
+    }
+  };
+  const toggleUser = async id => {
+    const u = users.find(x => x.id === id);
+    if (!u) return;
+    try {
+      const updated = await callScript("updateUser", { id, data: { actif: !u.actif } });
+      setUsers(us => us.map(x => x.id === id ? updated : x));
+    } catch (err) {
+      alert("Erreur : " + err.message);
+    }
+  };
+  const deleteUser = async id => {
+    if (!confirm("Supprimer cet utilisateur ?")) return;
+    try {
+      await callScript("deleteUser", { id });
+      setUsers(us => us.filter(u => u.id !== id));
+    } catch (err) {
+      alert("Erreur : " + err.message);
+    }
+  };
+
+  const detail = dossiers.find(d=>d.id===detailId);
+
+  const tabStyle = active => ({
+    padding:"8px 16px", fontSize:13, fontWeight:500, cursor:"pointer", border:"none", background:"transparent",
+    borderBottom: active?"2px solid #378ADD":"2px solid transparent",
+    color: active?"#185FA5":"var(--color-text-secondary)", transition:"all .15s"
+  });
+
+  const statutData = Object.keys(STATUS_CONFIG).map(s=>({label:s,val:dossiers.filter(d=>d.statut===s).length}));
+  const monthData = useMemo(()=>{
+    const months=["Jan","Fév","Mar","Avr","Mai","Juin","Juil","Aoû","Sep","Oct","Nov","Déc"];
+    return months.map((label,i)=>({label,val:dossiers.filter(d=>{const m=new Date(d.dateSubmission).getMonth(); return m===i;}).length})).filter((_,i)=>i<=5);
+  },[dossiers]);
+
+  return (
+    <div style={{padding:"1.25rem 1rem",fontFamily:"var(--font-sans)",color:"var(--color-text-primary)"}}>
+      <h2 className="sr-only">Système de gestion des appels d'offres et AMI</h2>
+
+      {loadError && (
+        <div style={{display:"flex",alignItems:"center",gap:8,padding:"10px 14px",marginBottom:"1rem",background:"#FCEBEB",border:"0.5px solid #E24B4A",borderRadius:"var(--border-radius-md)",fontSize:13,color:"#791F1F"}}>
+          <i className="ti ti-alert-triangle" aria-hidden="true"></i>
+          <span style={{flex:1}}>Connexion au registre impossible : {loadError}</span>
+          <button onClick={loadAll} style={{padding:"4px 10px",fontSize:12,cursor:"pointer",border:"0.5px solid #E24B4A",borderRadius:"var(--border-radius-md)",background:"transparent",color:"#791F1F"}}>Réessayer</button>
+        </div>
+      )}
+
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"1rem",flexWrap:"wrap",gap:10}}>
+        <div>
+          <h2 style={{margin:0,fontSize:20,fontWeight:500}}>Appels d'offres &amp; AMI</h2>
+          <div style={{display:"flex",alignItems:"center",gap:6,marginTop:4}}>
+            <span style={{fontSize:12,color:"var(--color-text-secondary)"}}>Connecté :</span>
+            <select value={currentUserId||""} onChange={e=>setCurrentUserId(e.target.value)} style={{fontSize:12,padding:"2px 6px",border:"0.5px solid var(--color-border-secondary)",borderRadius:"var(--border-radius-md)",background:"transparent"}}>
+              {users.map(u => <option key={u.id} value={u.id}>{u.nom} — {ROLES[u.role]}</option>)}
+            </select>
+            {loading && <i className="ti ti-loader-2" aria-hidden="true" style={{fontSize:13,color:"var(--color-text-secondary)"}}></i>}
+          </div>
+        </div>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={loadAll} title="Actualiser depuis Google Sheets" style={{display:"flex",alignItems:"center",gap:5,padding:"7px 10px",fontSize:13,cursor:"pointer",border:"0.5px solid var(--color-border-secondary)",borderRadius:"var(--border-radius-md)",background:"transparent",color:"var(--color-text-primary)"}}>
+            <i className="ti ti-refresh" aria-hidden="true"></i>
+          </button>
+          <button onClick={exportCSV} style={{display:"flex",alignItems:"center",gap:5,padding:"7px 13px",fontSize:13,cursor:"pointer",border:"0.5px solid var(--color-border-secondary)",borderRadius:"var(--border-radius-md)",background:"transparent",color:"var(--color-text-primary)"}}>
+            <i className="ti ti-download" aria-hidden="true"></i> Export CSV
+          </button>
+          {canEdit && <button onClick={()=>{setForm(EMPTY_FORM);setEditId(null);setShowForm(true);}} style={{display:"flex",alignItems:"center",gap:5,padding:"7px 14px",fontSize:13,fontWeight:500,cursor:"pointer",background:"var(--color-background-info)",color:"var(--color-text-info)",border:"0.5px solid var(--color-border-info)",borderRadius:"var(--border-radius-md)"}}>
+            <i className="ti ti-plus" aria-hidden="true"></i> Nouveau dossier
+          </button>}
+        </div>
+      </div>
+
+      <div style={{display:"flex",borderBottom:"0.5px solid var(--color-border-tertiary)",marginBottom:"1.25rem",gap:4}}>
+        {[["dossiers","ti-file-description","Dossiers"],["graphiques","ti-chart-bar","Graphiques"],["utilisateurs","ti-users","Utilisateurs"]].map(([key,icon,label])=>(
+          <button key={key} style={tabStyle(tab===key)} onClick={()=>setTab(key)}>
+            <i className={`ti ${icon}`} aria-hidden="true" style={{marginRight:5}}></i>{label}
+          </button>
+        ))}
+      </div>
+
+      {tab==="dossiers" && <>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10,marginBottom:"1.25rem"}}>
+          {[
+            {label:"Total",val:stats.total,icon:"ti-files",c:""},
+            {label:"En cours",val:stats.encours,icon:"ti-clock",c:"#185FA5"},
+            {label:"Obtenus",val:stats.obtenu,icon:"ti-trophy",c:"#3B6D11"},
+            {label:"Taux réussite",val:stats.txReussite+"%",icon:"ti-chart-pie",c:"#854F0B"},
+            {label:"Valeur gagnée",val:fmtM(stats.totalVal),icon:"ti-coin",c:"#533C89"},
+          ].map(s=>(
+            <div key={s.label} style={{background:"var(--color-background-secondary)",borderRadius:"var(--border-radius-md)",padding:"10px 12px"}}>
+              <p style={{margin:0,fontSize:11,color:"var(--color-text-secondary)",display:"flex",alignItems:"center",gap:4}}>
+                <i className={`ti ${s.icon}`} style={{fontSize:13}} aria-hidden="true"></i>{s.label}
+              </p>
+              <p style={{margin:"4px 0 0",fontSize:20,fontWeight:500,color:s.c||"var(--color-text-primary)"}}>{s.val}</p>
+            </div>
+          ))}
+        </div>
+
+        <div style={{display:"flex",gap:8,marginBottom:"1rem",flexWrap:"wrap"}}>
+          <div style={{position:"relative",flex:1,minWidth:160}}>
+            <i className="ti ti-search" aria-hidden="true" style={{position:"absolute",left:9,top:"50%",transform:"translateY(-50%)",color:"var(--color-text-secondary)",fontSize:14}}></i>
+            <input placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)} style={{paddingLeft:30,width:"100%",boxSizing:"border-box"}} />
+          </div>
+          <select value={filterType} onChange={e=>setFilterType(e.target.value)} style={{minWidth:90}}>
+            <option>Tous</option><option>AO</option><option>AMI</option>
+          </select>
+          <select value={filterStatut} onChange={e=>setFilterStatut(e.target.value)} style={{minWidth:110}}>
+            {["Tous","En cours","Obtenu","Perdu","Annulé"].map(s=><option key={s}>{s}</option>)}
+          </select>
+        </div>
+
+        <div style={{background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-lg)",overflow:"hidden"}}>
+          <div style={{overflowX:"auto"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:13,tableLayout:"fixed"}}>
+              <colgroup><col style={{width:46}}/><col style={{width:"22%"}}/><col style={{width:"26%"}}/><col style={{width:"14%"}}/><col style={{width:96}}/><col style={{width:"11%"}}/><col style={{width:40}}/><col style={{width:72}}/></colgroup>
+              <thead>
+                <tr style={{background:"var(--color-background-secondary)",borderBottom:"0.5px solid var(--color-border-tertiary)"}}>
+                  {["Type","Client","Intitulé","Valeur","Statut","Date","📎",""].map((h,i)=>(
+                    <th key={i} style={{padding:"9px 10px",textAlign:"left",fontWeight:500,fontSize:11,color:"var(--color-text-secondary)",whiteSpace:"nowrap"}}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.length===0 && <tr><td colSpan={8} style={{padding:"2rem",textAlign:"center",color:"var(--color-text-secondary)",fontSize:13}}>Aucun dossier trouvé</td></tr>}
+                {filtered.map((d,i)=>(
+                  <tr key={d.id} onClick={()=>setDetailId(detailId===d.id?null:d.id)}
+                    style={{borderBottom:"0.5px solid var(--color-border-tertiary)",cursor:"pointer",background:detailId===d.id?"var(--color-background-secondary)":i%2===1?"var(--color-background-tertiary)":"transparent"}}>
+                    <td style={{padding:"9px 10px"}}><Badge label={d.type} config={TYPE_CONFIG[d.type]}/></td>
+                    <td style={{padding:"9px 10px",fontWeight:500,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{d.client}</td>
+                    <td style={{padding:"9px 10px",color:"var(--color-text-secondary)",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{d.intitule}</td>
+                    <td style={{padding:"9px 10px",fontSize:11,fontFamily:"var(--font-mono)"}}>{fmt(d.valeur)}</td>
+                    <td style={{padding:"9px 10px"}}><Badge label={d.statut} config={STATUS_CONFIG[d.statut]}/></td>
+                    <td style={{padding:"9px 10px",color:"var(--color-text-secondary)",fontSize:11}}>{d.dateSubmission||"—"}</td>
+                    <td style={{padding:"9px 10px",fontSize:12,color:"var(--color-text-secondary)"}}>{d.fichiers?.length>0?<span style={{background:"#E6F1FB",color:"#185FA5",borderRadius:10,padding:"1px 6px",fontSize:11}}>{d.fichiers.length}</span>:""}</td>
+                    <td style={{padding:"9px 8px"}} onClick={e=>e.stopPropagation()}>
+                      {canEdit && <div style={{display:"flex",gap:3}}>
+                        <button onClick={()=>handleEdit(d)} style={{padding:"3px 7px",cursor:"pointer",border:"0.5px solid var(--color-border-secondary)",borderRadius:"var(--border-radius-md)",background:"transparent",color:"var(--color-text-secondary)",fontSize:13}}><i className="ti ti-edit" aria-hidden="true"></i></button>
+                        <button onClick={()=>handleDelete(d.id)} style={{padding:"3px 7px",cursor:"pointer",border:"0.5px solid var(--color-border-danger)",borderRadius:"var(--border-radius-md)",background:"transparent",color:"var(--color-text-danger)",fontSize:13}}><i className="ti ti-trash" aria-hidden="true"></i></button>
+                      </div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {detail && (
+            <div style={{borderTop:"0.5px solid var(--color-border-tertiary)",padding:"1rem 1.25rem",background:"var(--color-background-secondary)"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:12}}>
+                <div>
+                  <p style={{margin:0,fontWeight:500,fontSize:15}}>{detail.intitule}</p>
+                  <p style={{margin:"3px 0 0",fontSize:13,color:"var(--color-text-secondary)"}}>{detail.client}</p>
+                </div>
+                <button onClick={()=>setDetailId(null)} style={{background:"transparent",border:"none",cursor:"pointer",color:"var(--color-text-secondary)",fontSize:18,padding:2}}><i className="ti ti-x" aria-hidden="true"></i></button>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10,marginBottom:12}}>
+                {[{label:"Valeur",val:fmt(detail.valeur),icon:"ti-coin"},{label:"Soumission",val:detail.dateSubmission||"—",icon:"ti-calendar"},{label:"Chargé admin.",val:detail.chargeAdmin||"—",icon:"ti-user"},{label:"Chargé tech.",val:detail.chargeTech||"—",icon:"ti-tools"}].map(f=>(
+                  <div key={f.label} style={{background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-md)",padding:"9px 11px"}}>
+                    <p style={{margin:0,fontSize:10,color:"var(--color-text-secondary)",display:"flex",alignItems:"center",gap:3}}><i className={`ti ${f.icon}`} style={{fontSize:12}} aria-hidden="true"></i>{f.label}</p>
+                    <p style={{margin:"3px 0 0",fontSize:13,fontWeight:500}}>{f.val}</p>
+                  </div>
+                ))}
+              </div>
+              {detail.fichiers?.length>0 && (
+                <div>
+                  <p style={{margin:"0 0 6px",fontSize:11,color:"var(--color-text-secondary)",fontWeight:500}}>PIÈCES JOINTES ({detail.fichiers.length})</p>
+                  <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+                    {detail.fichiers.map((f,i)=>(
+                      <div key={i} style={{display:"flex",alignItems:"center",gap:5,padding:"4px 10px",background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-md)",fontSize:12}}>
+                        <i className="ti ti-file" aria-hidden="true" style={{color:"#378ADD",fontSize:13}}></i>
+                        <span style={{maxWidth:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{f.name}</span>
+                        <span style={{color:"var(--color-text-secondary)",fontSize:10}}>{f.date}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        <p style={{fontSize:11,color:"var(--color-text-secondary)",marginTop:6}}>{filtered.length} dossier{filtered.length>1?"s":""} affiché{filtered.length>1?"s":""}</p>
+      </>}
+
+      {tab==="graphiques" && (
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:14}}>
+          <div style={{background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-lg)",padding:"1rem 1.25rem"}}>
+            <p style={{margin:"0 0 12px",fontWeight:500,fontSize:14}}>Répartition par statut</p>
+            <div style={{display:"flex",alignItems:"center",gap:16}}>
+              <Donut size={90} segments={[
+                {val:stats.obtenu,color:"#639922"},{val:stats.encours,color:"#378ADD"},
+                {val:stats.perdu,color:"#E24B4A"},{val:stats.annule,color:"#888780"}
+              ]}/>
+              <div style={{display:"flex",flexDirection:"column",gap:7}}>
+                {[["Obtenu",stats.obtenu,"#639922"],["En cours",stats.encours,"#378ADD"],["Perdu",stats.perdu,"#E24B4A"],["Annulé",stats.annule,"#888780"]].map(([l,v,c])=>(
+                  <div key={l} style={{display:"flex",alignItems:"center",gap:6,fontSize:12}}>
+                    <span style={{width:8,height:8,borderRadius:2,background:c,flexShrink:0}}></span>
+                    <span style={{color:"var(--color-text-secondary)"}}>{l}</span>
+                    <span style={{marginLeft:"auto",fontWeight:500,paddingLeft:8}}>{v}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-lg)",padding:"1rem 1.25rem"}}>
+            <p style={{margin:"0 0 12px",fontWeight:500,fontSize:14}}>Dossiers par statut</p>
+            <BarChart data={statutData} color="#378ADD"/>
+          </div>
+
+          <div style={{background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-lg)",padding:"1rem 1.25rem"}}>
+            <p style={{margin:"0 0 12px",fontWeight:500,fontSize:14}}>Soumissions par mois</p>
+            <BarChart data={monthData} color="#7F77DD"/>
+          </div>
+
+          <div style={{background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-lg)",padding:"1rem 1.25rem"}}>
+            <p style={{margin:"0 0 12px",fontWeight:500,fontSize:14}}>AO vs AMI</p>
+            <div style={{display:"flex",alignItems:"center",gap:16}}>
+              <Donut size={90} segments={[
+                {val:dossiers.filter(d=>d.type==="AO").length,color:"#7F77DD"},
+                {val:dossiers.filter(d=>d.type==="AMI").length,color:"#EF9F27"}
+              ]}/>
+              <div style={{display:"flex",flexDirection:"column",gap:7}}>
+                {[["AO",dossiers.filter(d=>d.type==="AO").length,"#7F77DD"],["AMI",dossiers.filter(d=>d.type==="AMI").length,"#EF9F27"]].map(([l,v,c])=>(
+                  <div key={l} style={{display:"flex",alignItems:"center",gap:6,fontSize:13}}>
+                    <span style={{width:8,height:8,borderRadius:2,background:c,flexShrink:0}}></span>
+                    <span style={{color:"var(--color-text-secondary)"}}>{l}</span>
+                    <span style={{marginLeft:"auto",fontWeight:500,paddingLeft:8}}>{v}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-lg)",padding:"1rem 1.25rem",gridColumn:"span 2"}}>
+            <p style={{margin:"0 0 12px",fontWeight:500,fontSize:14}}>Indicateurs financiers</p>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10}}>
+              {[
+                {label:"Valeur totale soumise",val:fmtM(stats.soumisVal),c:"#3C3489"},
+                {label:"Valeur totale gagnée",val:fmtM(stats.totalVal),c:"#27500A"},
+                {label:"Taux de réussite",val:stats.txReussite+"%",c:"#185FA5"},
+              ].map(s=>(
+                <div key={s.label} style={{background:"var(--color-background-secondary)",borderRadius:"var(--border-radius-md)",padding:"10px 12px",textAlign:"center"}}>
+                  <p style={{margin:0,fontSize:11,color:"var(--color-text-secondary)"}}>{s.label}</p>
+                  <p style={{margin:"6px 0 0",fontSize:24,fontWeight:500,color:s.c}}>{s.val}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab==="utilisateurs" && (
+        <div>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"1rem"}}>
+            <p style={{margin:0,fontSize:13,color:"var(--color-text-secondary)"}}>{users.length} utilisateur{users.length>1?"s":""} enregistré{users.length>1?"s":""}</p>
+            {currentUser.role==="admin" && <button onClick={()=>setShowUserForm(true)} style={{display:"flex",alignItems:"center",gap:5,padding:"7px 13px",fontSize:13,fontWeight:500,cursor:"pointer",background:"var(--color-background-info)",color:"var(--color-text-info)",border:"0.5px solid var(--color-border-info)",borderRadius:"var(--border-radius-md)"}}>
+              <i className="ti ti-user-plus" aria-hidden="true"></i> Ajouter
+            </button>}
+          </div>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            {users.map(u=>(
+              <div key={u.id} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",background:"var(--color-background-primary)",border:"0.5px solid var(--color-border-tertiary)",borderRadius:"var(--border-radius-lg)"}}>
+                <div style={{width:40,height:40,borderRadius:"50%",background:"var(--color-background-info)",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:500,fontSize:13,color:"var(--color-text-info)",flexShrink:0}}>
+                  {u.nom.split(" ").map(n=>n[0]).slice(0,2).join("")}
+                </div>
+                <div style={{flex:1,minWidth:0}}>
+                  <p style={{margin:0,fontWeight:500,fontSize:14}}>{u.nom}</p>
+                  <p style={{margin:"2px 0 0",fontSize:12,color:"var(--color-text-secondary)"}}>{u.email}</p>
+                </div>
+                <Badge label={ROLES[u.role]} config={u.role==="admin"?{bg:"#EEEDFE",color:"#3C3489",border:"#7F77DD"}:u.role==="manager"?{bg:"#FAEEDA",color:"#633806",border:"#EF9F27"}:{bg:"#F1EFE8",color:"#444441",border:"#888780"}}/>
+                <div style={{display:"flex",alignItems:"center",gap:4,fontSize:12}}>
+                  <span style={{width:7,height:7,borderRadius:"50%",background:u.actif?"#639922":"#888780",display:"inline-block"}}></span>
+                  <span style={{color:"var(--color-text-secondary)"}}>{u.actif?"Actif":"Inactif"}</span>
+                </div>
+                {currentUser.role==="admin" && u.id!==currentUser.id && (
+                  <div style={{display:"flex",gap:4}}>
+                    <button onClick={()=>toggleUser(u.id)} title={u.actif?"Désactiver":"Activer"} style={{padding:"4px 8px",cursor:"pointer",border:"0.5px solid var(--color-border-secondary)",borderRadius:"var(--border-radius-md)",background:"transparent",color:"var(--color-text-secondary)",fontSize:13}}><i className={`ti ${u.actif?"ti-eye-off":"ti-eye"}`} aria-hidden="true"></i></button>
+                    <button onClick={()=>deleteUser(u.id)} style={{padding:"4px 8px",cursor:"pointer",border:"0.5px solid var(--color-border-danger)",borderRadius:"var(--border-radius-md)",background:"transparent",color:"var(--color-text-danger)",fontSize:13}}><i className="ti ti-trash" aria-hidden="true"></i></button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {showForm && (
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:100,padding:16}}>
+          <div style={{background:"var(--color-background-primary)",borderRadius:"var(--border-radius-lg)",border:"0.5px solid var(--color-border-tertiary)",width:"100%",maxWidth:580,maxHeight:"92vh",overflowY:"auto",padding:"1.5rem"}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"1.25rem"}}>
+              <h3 style={{margin:0,fontSize:16,fontWeight:500}}>{editId?"Modifier le dossier":"Nouveau dossier"}</h3>
+              <button onClick={()=>{setShowForm(false);setEditId(null);}} style={{background:"transparent",border:"none",cursor:"pointer",fontSize:18,color:"var(--color-text-secondary)"}}><i className="ti ti-x" aria-hidden="true"></i></button>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+              <Sel label="Type" value={form.type} onChange={e=>setForm(f=>({...f,type:e.target.value}))}><option>AO</option><option>AMI</option></Sel>
+              <Sel label="Statut" value={form.statut} onChange={e=>setForm(f=>({...f,statut:e.target.value}))}>{Object.keys(STATUS_CONFIG).map(s=><option key={s}>{s}</option>)}</Sel>
+              <div style={{gridColumn:"1/-1"}}><Inp label="Client / Maître d'ouvrage *" placeholder="Ex: Ministère de la Santé…" value={form.client} onChange={e=>setForm(f=>({...f,client:e.target.value}))}/></div>
+              <div style={{gridColumn:"1/-1"}}><Inp label="Intitulé de la mission *" placeholder="Ex: Construction de salles de classe…" value={form.intitule} onChange={e=>setForm(f=>({...f,intitule:e.target.value}))}/></div>
+              <Inp label="Valeur de l'offre (FCFA)" placeholder="Ex: 150000000" type="number" value={form.valeur} onChange={e=>setForm(f=>({...f,valeur:e.target.value}))}/>
+              <Inp label="Date de soumission" type="date" value={form.dateSubmission} onChange={e=>setForm(f=>({...f,dateSubmission:e.target.value}))}/>
+              <Inp label="Chargé montage administratif" placeholder="Nom et prénom" value={form.chargeAdmin} onChange={e=>setForm(f=>({...f,chargeAdmin:e.target.value}))}/>
+              <Inp label="Chargé montage technique" placeholder="Nom et prénom" value={form.chargeTech} onChange={e=>setForm(f=>({...f,chargeTech:e.target.value}))}/>
+              <div style={{gridColumn:"1/-1"}}>
+                <label style={{fontSize:12,color:"var(--color-text-secondary)",fontWeight:500,display:"block",marginBottom:6}}>Pièces jointes</label>
+                <input ref={fileRef} type="file" multiple style={{display:"none"}} onChange={handleFiles}/>
+                <button onClick={()=>fileRef.current.click()} style={{display:"flex",alignItems:"center",gap:6,padding:"7px 12px",fontSize:12,cursor:"pointer",border:"0.5px dashed var(--color-border-secondary)",borderRadius:"var(--border-radius-md)",background:"var(--color-background-secondary)",color:"var(--color-text-secondary)",width:"100%",justifyContent:"center"}}>
+                  <i className="ti ti-upload" aria-hidden="true"></i> Cliquez pour ajouter des fichiers
+                </button>
+                {form.fichiers.length>0 && (
+                  <div style={{display:"flex",flexDirection:"column",gap:4,marginTop:8}}>
+                    {form.fichiers.map((f,i)=>(
+                      <div key={i} style={{display:"flex",alignItems:"center",gap:6,padding:"5px 10px",background:"var(--color-background-secondary)",borderRadius:"var(--border-radius-md)",fontSize:12}}>
+                        <i className="ti ti-file" aria-hidden="true" style={{color:"#378ADD",fontSize:13}}></i>
+                        <span style={{flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{f.name}</span>
+                        <span style={{color:"var(--color-text-secondary)",fontSize:10}}>{(f.size/1024).toFixed(0)} ko</span>
+                        <button onClick={()=>removeFichier(i)} style={{background:"transparent",border:"none",cursor:"pointer",color:"var(--color-text-danger)",padding:0,fontSize:13}}><i className="ti ti-x" aria-hidden="true"></i></button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div style={{display:"flex",justifyContent:"flex-end",gap:10,marginTop:"1.25rem",borderTop:"0.5px solid var(--color-border-tertiary)",paddingTop:"1rem"}}>
+              <button onClick={()=>{setShowForm(false);setEditId(null);}}>Annuler</button>
+              <button onClick={handleSubmit} disabled={!form.client||!form.intitule||saving}
+                style={{background:"var(--color-background-info)",color:"var(--color-text-info)",border:"0.5px solid var(--color-border-info)",fontWeight:500,opacity:(!form.client||!form.intitule||saving)?0.5:1}}>
+                <i className={`ti ${saving?"ti-loader-2":"ti-check"}`} aria-hidden="true" style={{marginRight:6}}></i>{saving?"Enregistrement…":(editId?"Enregistrer":"Ajouter")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showUserForm && (
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:100,padding:16}}>
+          <div style={{background:"var(--color-background-primary)",borderRadius:"var(--border-radius-lg)",border:"0.5px solid var(--color-border-tertiary)",width:"100%",maxWidth:400,padding:"1.5rem"}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"1.25rem"}}>
+              <h3 style={{margin:0,fontSize:16,fontWeight:500}}>Nouvel utilisateur</h3>
+              <button onClick={()=>setShowUserForm(false)} style={{background:"transparent",border:"none",cursor:"pointer",fontSize:18,color:"var(--color-text-secondary)"}}><i className="ti ti-x" aria-hidden="true"></i></button>
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:12}}>
+              <Inp label="Nom complet *" placeholder="Ex: Ouédraogo Aminata" value={userForm.nom} onChange={e=>setUserForm(f=>({...f,nom:e.target.value}))}/>
+              <Inp label="Email *" type="email" placeholder="email@bureau.bf" value={userForm.email} onChange={e=>setUserForm(f=>({...f,email:e.target.value}))}/>
+              <Sel label="Rôle" value={userForm.role} onChange={e=>setUserForm(f=>({...f,role:e.target.value}))}>
+                <option value="admin">Administrateur</option>
+                <option value="manager">Responsable</option>
+                <option value="viewer">Lecteur</option>
+              </Sel>
+            </div>
+            <div style={{display:"flex",justifyContent:"flex-end",gap:10,marginTop:"1.25rem",borderTop:"0.5px solid var(--color-border-tertiary)",paddingTop:"1rem"}}>
+              <button onClick={()=>setShowUserForm(false)}>Annuler</button>
+              <button onClick={addUser} disabled={!userForm.nom||!userForm.email}
+                style={{background:"var(--color-background-info)",color:"var(--color-text-info)",border:"0.5px solid var(--color-border-info)",fontWeight:500,opacity:(!userForm.nom||!userForm.email)?0.5:1}}>
+                <i className="ti ti-user-plus" aria-hidden="true" style={{marginRight:6}}></i>Ajouter
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
